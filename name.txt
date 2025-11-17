@@ -1,0 +1,13 @@
+ARIA2 SETUP
+QUICKSTART
+README
+RETRY LOGIC
+VERSION 0 05
+avoid bot detection
+avoid bot detection-v0 05
+avoid bot detectionV0 2
+avoid bot detectionV1
+log
+pushtest
+retection
+test aria2 rpc
