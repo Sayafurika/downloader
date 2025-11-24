@@ -118,8 +118,6 @@ def get_rar_and_txt_links_from_oss(oss_url: str, wait_time: float = 10.0) -> lis
     finally:
         driver.quit()
 
-active_downloads = 0
-active_downloads_lock = threading.Lock()
 download_semaphore = threading.Semaphore(10)
 
 ARIA2C_PATH = r'C:\aria2\resources\app\aria2\win32\x64\aria2c.exe'
@@ -295,14 +293,8 @@ def crawl_single(post_id: int, links: list):
                     active_downloads -= 1
                 release_download_slot()
 
-        download_result = [None]
-        def thread_target():
-            download_result[0] = run_download()
-
-        t = threading.Thread(target=thread_target)
-        t.start()
-        t.join()
-        return download_result[0]
+        download_result = run_download()
+r       return download_result
     return {
         'post_id': post_id,
         'status': 'no_download_links',
