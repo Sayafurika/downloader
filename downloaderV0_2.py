@@ -1,12 +1,9 @@
-
 import os
 import random
-
 import urllib3
 import json
 import threading
 import requests
-from typing import List
 from selenium import webdriver
 from selenium.webdriver.chrome.options import Options
 from selenium.webdriver.common.by import By
@@ -30,7 +27,9 @@ MIN_INTERVAL = 3.0
 LOCAL_ROOT = r"C:\download"
 _last_request_ts = 0.2
 POST_ID = 4000
-
+DIR_SIZE_THRESHOLD_MB = 50
+START_ID = 10000
+END_ID   = 10050
 
 #载入config
 
@@ -38,7 +37,7 @@ def load_config():
     """
     从脚本同目录下的 config.ini 读取配置，覆盖全局默认值
     """
-    global BASE, ARIA2_RPC, ARIA2_TOKEN, MIN_INTERVAL, LOCAL_ROOT, POST_ID
+    global BASE, ARIA2_RPC, ARIA2_TOKEN, MIN_INTERVAL, LOCAL_ROOT, POST_ID,START_ID,END_ID
 
     base_dir = os.path.dirname(os.path.abspath(__file__))
     cfg_path = os.path.join(base_dir, "config.ini")
@@ -53,9 +52,10 @@ def load_config():
 
     BASE = cfg.get("BASE", BASE).rstrip("/")
     ARIA2_RPC = cfg.get("ARIA2_RPC", ARIA2_RPC).rstrip("/")
-
     token_str = cfg.get("ARIA2_TOKEN", "").strip()
     ARIA2_TOKEN = token_str or None  # 为空就还是 None
+    START_ID = cfg.getint("START_ID")
+    END_ID = cfg.getint("END_ID")
 
     try:
         POST_ID = cfg.getint("POST_ID", POST_ID)
@@ -131,6 +131,21 @@ def remote_dir_to_local_dir(remote_dir: str) -> str:
     # 拼到本地根目录下
     return os.path.join(LOCAL_ROOT, *safe_parts)
 
+#目录检测
+def get_dir_size_bytes(path: str) -> int:
+    """计算目录总大小（字节），不存在则为 0"""
+    if not os.path.isdir(path):
+        return 0
+    total = 0
+    for root, dirs, files in os.walk(path):
+        for fname in files:
+            fp = os.path.join(root, fname)
+            try:
+                total += os.path.getsize(fp)
+            except OSError:
+                pass
+    return total
+
 #限速和流量控制
 def _throttle():
     """简单的全局限速：两次请求之间至少间隔 MIN_INTERVAL 秒"""
@@ -141,6 +156,7 @@ def _throttle():
         time.sleep(MIN_INTERVAL - delta)
     _last_request_ts = time.time()
 
+#获取AList接口区
 def alist_post(path: str, payload: dict, max_retries: int = 5):
     """
     统一的 POST 请求函数：
@@ -181,7 +197,6 @@ def alist_list_dir(path: str):
     return data["data"]["content"]
 
 #OSS爬虫
-
 def get_driver(headless=True):
     options = Options()
     # 默认使用 headless 模式，不会弹出可见的 Chrome 窗口
@@ -206,27 +221,42 @@ def get_driver(headless=True):
 
     return webdriver.Chrome(options=options)
 
-
-
 # ① 获取 OSS[分流] 按钮链接
 def get_oss_link(post_id, driver):
     url = f"https://lzacg.cc/{post_id}"
     driver.get(url)
     time.sleep(3)
 
+    # 粗略判断一下是不是 404 页面
     try:
-        # 直接通过 class 精确选择，不依赖文本
+        title = driver.title or ""
+        body_text = driver.page_source or ""
+    except Exception:
+        title = ""
+        body_text = ""
+
+    text_for_check = (title + " " + body_text).lower()
+
+    # 如果不像 404，再去找 OSS 按钮
+
+    if ("404" in text_for_check) or ("not found" in text_for_check) or ("页面不存在" in text_for_check):
+        print(f"[-] post_id {post_id} 无网页（疑似 404）")
+        return None
+    
+    try:
         btn = driver.find_element(
             By.CSS_SELECTOR, "a.wp-block-button__link.wp-element-button"
         )
         href = btn.get_attribute("href")
-        print(f"[+] 找到 OSS 链接: {href}")
-        return href
+        if href:
+            print(f"[+] 找到 OSS 链接: {href}")
+            return href
+        else:
+            print(f"[-] post_id {post_id} 页面存在，但按钮没有 href")
+            return None
     except Exception:
-        print("[-] 未找到 OSS 按钮")
+        print(f"[-] post_id {post_id} 页面存在，但未找到 OSS 按钮")
         return None
-
-
 #爬虫
 def alist_get_file_url(path: str) -> str:
     payload = {
@@ -248,8 +278,9 @@ def alist_get_file_url(path: str) -> str:
         encoded = quote(path)
         return f"{BASE}/d{encoded}"
 
+#输出目录和推送
 
-def print_tree(path: str, indent: str = ""):
+def save_tree(path: str, indent: str = ""):
     time.sleep(1)  # 轻微延时
     try:
         items = alist_list_dir(path)
@@ -268,22 +299,23 @@ def print_tree(path: str, indent: str = ""):
 
         if is_dir:
             print(f"{indent}[D] {name}")
-            print_tree(sub_path, indent + "    ")
+            save_tree(sub_path, indent + "    ")
             continue
 
         print(f"{indent}[F] {name}")
         # 这里示例只对 .rar/.txt 调 get，如果你想全部文件都获取直链，把 if 去掉
         if not name.lower().endswith((".rar", ".txt")):
             continue
-
-
         try:
             real_url = alist_get_file_url(sub_path)
             local_dir = remote_dir_to_local_dir(path)
             os.makedirs(local_dir, exist_ok=True)
 
-            # size_bytes 暂时不用，可以先留着以备后续使用
-            size_bytes = item.get("size") or item.get("bytes") or None
+            dir_size = get_dir_size_bytes(local_dir)
+            if dir_size >= DIR_SIZE_THRESHOLD_MB * 1024 * 1024:
+                print(f"{indent}    目录已超过 {DIR_SIZE_THRESHOLD_MB}MB，跳过整个目录: {local_dir}")
+                continue
+
             push_url_async(real_url, out_filename=name, dirpath=local_dir)
             print(f"{indent}    本地保存目录: {local_dir}")
         except Exception as e:
@@ -293,21 +325,36 @@ def print_tree(path: str, indent: str = ""):
 
     
 #主程序
-
 if __name__ == "__main__":
-    driver = get_driver(headless=True)
+    load_config()  #加载配置
+    driver = get_driver(headless=True) #加载浏览器功能
     try:
-        load_config()
-        oss_url = get_oss_link(POST_ID, driver)
-        if not oss_url:
-            print("[-] 没拿到 OSS 链接")
-        else:
-            # 1) 解析 URL，拿出 path 部分
-            parsed = urlparse(oss_url)
-            # 2) 解析html
-            root_path = unquote(parsed.path)
-            print(f"Root path: {root_path}\n")
-            print_tree(root_path)
+        for post_id in range(START_ID, END_ID + 1):
+            print(f"\n==============================")
+            print(f"[>] 开始处理 post_id = {post_id}")
+            print(f"==============================")
+
+            try:
+                oss_url = get_oss_link(post_id, driver)
+                if not oss_url:
+                    print(f"[!] post_id {post_id} 没找到 OSS 链接，跳过")
+                    continue
+
+                # 从完整 URL 里提取 AList 路径
+                parsed = urlparse(oss_url)
+                root_path = unquote(parsed.path).rstrip("/") or "/"
+
+                print(f"[i] root_path: {root_path}")
+                save_tree(root_path)
+
+            except Exception as e:
+                # 防止某一个 ID 异常把整个循环搞崩
+                print(f"[!] 处理 post_id {post_id} 失败: {e}")
+
+            # 防止请求过快
+            time.sleep(2)
+
     finally:
         driver.quit()
+
 
