@@ -236,19 +236,15 @@ def print_tree(path: str, indent: str = ""):
         if not name.lower().endswith((".rar", ".txt")):
             continue
 
+
         try:
             real_url = alist_get_file_url(sub_path)
-            # path 是当前文件所在的远程目录，例如 "/[会社]Nitro+/君与彼女与彼女之恋/官方中文"
             local_dir = remote_dir_to_local_dir(path)
-
-            # 确保本地目录存在
             os.makedirs(local_dir, exist_ok=True)
 
-            # 尝试从 item 中获取文件大小（字节），若无则为 None
+            # size_bytes 暂时不用，可以先留着以备后续使用
             size_bytes = item.get("size") or item.get("bytes") or None
-
-            # 把本地目录传给 aria2（异步推送）
-            push_url_async(real_url, out_filename=name, dirpath=local_dir, size_bytes=size_bytes)
+            push_url_async(real_url, out_filename=name, dirpath=local_dir)
             print(f"{indent}    本地保存目录: {local_dir}")
         except Exception as e:
             print(f"{indent}    [!] 获取直链或推送 aria2 失败: {e}")
