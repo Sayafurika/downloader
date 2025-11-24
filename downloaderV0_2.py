@@ -1,7 +1,7 @@
-import time
+
 import os
 import random
-import requests
+
 import urllib3
 import json
 import threading
@@ -12,21 +12,63 @@ from selenium.webdriver.chrome.options import Options
 from selenium.webdriver.common.by import By
 import time
 import re
+import configparser
 import warnings
-from urllib.parse import urlparse, unquote,urljoin
+from urllib.parse import urlparse, unquote
 from requests.exceptions import SSLError, ConnectionError, ReadTimeout, RequestException
 
-warnings.filterwarnings("ignore", category=DeprecationWarning)
+#警告控制区
 session = requests.Session()
+warnings.filterwarnings("ignore", category=DeprecationWarning)
 urllib3.disable_warnings(urllib3.exceptions.InsecureRequestWarning)
 
-#全局config控制区
+#默认配置区
 BASE = "https://odd.lzacg.one"
 ARIA2_RPC = "http://localhost:6800/jsonrpc"
-ARIA2_TOKEN = None  # 如果启用 token, 设置为 "token:yourtoken"
-MIN_INTERVAL = 3.0   # 每次请求之间至少间隔 3 秒（你可以调大，比如 5）
-_last_request_ts = 0.0
+ARIA2_TOKEN = None
+MIN_INTERVAL = 3.0
 LOCAL_ROOT = r"C:\download"
+_last_request_ts = 0.2
+POST_ID = 4000
+
+
+#载入config
+
+def load_config():
+    """
+    从脚本同目录下的 config.ini 读取配置，覆盖全局默认值
+    """
+    global BASE, ARIA2_RPC, ARIA2_TOKEN, MIN_INTERVAL, LOCAL_ROOT, POST_ID
+
+    base_dir = os.path.dirname(os.path.abspath(__file__))
+    cfg_path = os.path.join(base_dir, "config.ini")
+
+    if not os.path.exists(cfg_path):
+        print(f"[!] 未找到配置文件 {cfg_path}，使用代码中的默认配置")
+        return  # 这里返回，下面就不读配置了
+
+    config = configparser.ConfigParser()
+    config.read(cfg_path, encoding="utf-8")
+    cfg = config["DEFAULT"]
+
+    BASE = cfg.get("BASE", BASE).rstrip("/")
+    ARIA2_RPC = cfg.get("ARIA2_RPC", ARIA2_RPC).rstrip("/")
+
+    token_str = cfg.get("ARIA2_TOKEN", "").strip()
+    ARIA2_TOKEN = token_str or None  # 为空就还是 None
+
+    try:
+        POST_ID = cfg.getint("POST_ID", POST_ID)
+    except ValueError:
+        print("[!] POST_ID 配置不是数字，继续使用默认值")
+
+    try:
+        MIN_INTERVAL = cfg.getfloat("MIN_INTERVAL", MIN_INTERVAL)
+    except ValueError:
+        print("[!] MIN_INTERVAL 配置不是数字，继续使用默认值")
+
+    LOCAL_ROOT = cfg.get("LOCAL_ROOT", LOCAL_ROOT)
+
 
 
 #Aria2下载区
@@ -90,7 +132,6 @@ def remote_dir_to_local_dir(remote_dir: str) -> str:
     return os.path.join(LOCAL_ROOT, *safe_parts)
 
 #限速和流量控制
-
 def _throttle():
     """简单的全局限速：两次请求之间至少间隔 MIN_INTERVAL 秒"""
     global _last_request_ts
@@ -178,7 +219,6 @@ def get_oss_link(post_id, driver):
         btn = driver.find_element(
             By.CSS_SELECTOR, "a.wp-block-button__link.wp-element-button"
         )
-
         href = btn.get_attribute("href")
         print(f"[+] 找到 OSS 链接: {href}")
         return href
@@ -255,16 +295,16 @@ def print_tree(path: str, indent: str = ""):
 #主程序
 
 if __name__ == "__main__":
-    post_id = 4000  # 测试 ID
     driver = get_driver(headless=True)
     try:
-        oss_url = get_oss_link(post_id, driver)
+        load_config()
+        oss_url = get_oss_link(POST_ID, driver)
         if not oss_url:
             print("[-] 没拿到 OSS 链接")
         else:
             # 1) 解析 URL，拿出 path 部分
             parsed = urlparse(oss_url)
-            # 2) 把 %E4%BC%9A%E7%A4%BE 这种解码成正常字符
+            # 2) 解析html
             root_path = unquote(parsed.path)
             print(f"Root path: {root_path}\n")
             print_tree(root_path)
